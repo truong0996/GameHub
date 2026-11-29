@@ -26,9 +26,11 @@ export const extraEmotes = () => (W ? W.owned.flatMap(id => (ITEM[id] && ITEM[id
 // ---------- vẽ theo đồ đang mặc ----------
 const cls = (look, slot) => (look && look[slot] && ITEM[look[slot]] ? 'lk-' + look[slot] : '');
 // Tên: color = màu ghế (in kiểu .pn) hoặc bỏ trống. Có hiệu ứng tên thì hiệu ứng thay màu.
+// Tên "chạy màu" (xem .nx-flow trong shop.css): chữ bọc trong .nx-t, data-t cho 2 lớp nhân bản lệch pha (chỉ animate opacity → GPU).
+const NX_FLOW = new Set(['nx-gold', 'nx-fire', 'nx-xmas', 'nx-rainbow', 'nx-galaxy']);
 export function nameHtml(name, look, color) {
-  const c = cls(look, 'name');
-  return `<b class="${color ? 'pn' : 'nm'}${c ? ' lk-nx ' + c : ''}"${color ? ` style="--c:${esc(color)}"` : ''}>${esc(name)}</b>`;
+  const c = cls(look, 'name'), n = esc(name), flow = c && NX_FLOW.has(look.name);
+  return `<b class="${color ? 'pn' : 'nm'}${c ? ' lk-nx ' + c : ''}${flow ? ' nx-flow' : ''}"${color ? ` style="--c:${esc(color)}"` : ''}>${flow ? `<i class="nx-t" data-t="${n}">${n}</i>` : n}</b>`;
 }
 export function titleHtml(look) {
   const it = look && (TITLE[look.title] || ITEM[look.title]);
@@ -51,7 +53,13 @@ export function comboSet(look) {
   return f && f === n && COMBO[f] ? f : null;
 }
 export const comboCls = look => { const s = comboSet(look); return s ? ` lk-cb lk-cb-${s}` : ''; };
-export const comboFx = look => { const s = comboSet(look); return s ? `<i class="lk-fx lk-fx-${s}" aria-hidden="true"></i>` : ''; };
+// Lớp phụ chèn vào TRONG phần tử khung ảnh: hào quang nhấp nháy của khung (.lk-fg) + hạt bay của combo (.lk-fx).
+// Hào quang tách lớp riêng để chỉ animate opacity/transform/hue-rotate (GPU) thay vì box-shadow (vẽ lại mỗi khung hình).
+const FRAME_GLOW = new Set(['fr-fire', 'fr-rainbow', 'fr-galaxy']);
+export const comboFx = look => {
+  const s = comboSet(look), g = look && FRAME_GLOW.has(look.frame) && ITEM[look.frame];
+  return (g ? '<i class="lk-fg" aria-hidden="true"></i>' : '') + (s ? `<i class="lk-fx lk-fx-${s}" aria-hidden="true"></i>` : '');
+};
 export const comboStage = look => { const s = comboSet(look); return s ? `<i class="lk-cb-bg lk-cb-bg-${s}" aria-hidden="true"></i>` : ''; };
 
 // ---------- đồ trong game (game đọc qua ctx.skin) ----------

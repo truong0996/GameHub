@@ -82,7 +82,7 @@ const TEMPLATE = `<div class="tp">
         <div id="tp-event"></div>
         <div class="tp-mid">
           <div class="tp-dice"><div class="die lk-df" id="die0"></div><div class="die lk-df" id="die1"></div></div>
-          <div id="tp-status"></div>
+          <div id="tp-status" class="lk-still"></div>
         </div>
         <div class="tp-timer"><i id="tp-timer"></i></div>
         <div id="tp-acts"></div>
@@ -95,7 +95,7 @@ const TEMPLATE = `<div class="tp">
   <aside class="tp-side">
     <div class="tp-shead"><b>🎩 Cờ Tỷ Phú</b><span id="tp-mode" class="muted small"></span></div>
     <div id="tp-players"></div>
-    <div id="tp-log"></div>
+    <div id="tp-log" class="lk-still"></div>
     <div id="tp-emotes"></div>
     <div id="tp-tools"></div>
   </aside>
@@ -169,7 +169,7 @@ function renderPlayers() {
     const badges = [pl.jail ? '🔒' : '', pl.jailCards ? `🔑${pl.jailCards > 1 ? '×' + pl.jailCards : ''}` : '', pl.stock ? `📈${money(pl.stock)}` : '',
       pl.hand.length ? `🃏${pl.hand.length}` : '', sets ? `<span title="Số bộ màu đủ">🏘️${sets}</span>` : ''].filter(Boolean).join(' ');
     const auc = V.phase === 'auction' && V.auc ? (p in V.auc.bids ? ' ✔' : pl.cash >= MIN_BID ? ' ⏳' : '') : '';
-    return `<div class="pl${p === m ? ' me' : ''}${p === dec ? ' turn' : ''}" data-p="${p}" style="--c:${col(p)}">
+    return `<div class="pl${p === m ? ' me' : ''}${p === dec ? ' turn' : ' lk-still'}" data-p="${p}" style="--c:${col(p)}">
       <div class="av">${SEATS[p].label}${CTX.skin.face(p, 'fill')}</div>
       <div class="pl-main">
         <div class="pl-name">${pl.kind === 'bot' ? '🤖 ' : ''}${CTX.skin.name(p, pl.name)}${CTX.skin.title(p)}${p === m ? ' <span class="tag">bạn</span>' : ''}${off ? ' 📴' : ''}${auc}${rank[0].p === p && rank[0].w > (rank[1] || { w: 0 }).w ? ' 👑' : ''}</div>
@@ -189,14 +189,16 @@ function renderHead() {
     : V.chaos && V.phase !== 'over' ? `<small class="muted">Biến cố tiếp theo: vòng ${Math.ceil((V.round + 1) / EVENT_EVERY) * EVENT_EVERY}</small>` : '';
   tickClock();
 }
+// Gọi 5 lần/giây (tickTimers) → chỉ ghi DOM khi chữ đổi: ghi innerHTML mỗi lần bắt trình duyệt tính lại layout cả bàn cờ.
+function setClock(el, html) { if (el._h !== html) { el._h = html; el.innerHTML = html; } }
 function tickClock() {
   if (!V) return;
   const el = $('#tp-clock');
-  if (V.phase === 'over') { el.textContent = '🏁 Hết ván'; return; }
+  if (V.phase === 'over') { setClock(el, '🏁 Hết ván'); return; }
   const left = V.endAt - (Date.now() - clockOff);
-  if (left <= 0) { el.innerHTML = '⏰ <b>Vòng cuối!</b>'; el.classList.add('low'); return; }
+  if (left <= 0) { setClock(el, '⏰ <b>Vòng cuối!</b>'); el.classList.add('low'); return; }
   const s = Math.ceil(left / 1000);
-  el.innerHTML = `⏱️ <b>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</b>`;
+  setClock(el, `⏱️ <b>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</b>`);
   el.classList.toggle('low', left < 120000);
 }
 
@@ -710,10 +712,10 @@ function tickTimers() {
   const dec = decider(), auc = V.phase === 'auction' && V.auc;
   ROOT.querySelectorAll('.pl').forEach(el => {
     const p = +el.dataset.p, on = auc ? !(p in V.auc.bids) && P(p).cash >= MIN_BID : p === dec;
-    el.querySelector('.pl-timer i').style.width = (on ? frac * 100 : 0) + '%';
+    el.querySelector('.pl-timer i').style.transform = `translateX(${(on ? frac * 100 : 0) - 100}%)`;
   });
   const mine = canAct(), tb = $('#tp-timer');
-  tb.style.width = (mine ? frac * 100 : 0) + '%';
+  tb.style.transform = `translateX(${(mine ? frac * 100 : 0) - 100}%)`;
   tb.classList.toggle('low', rem < 6000);
   if (mine && rem > 0 && rem < 5000 && Math.floor(rem / 1000) !== tb._s) { tb._s = Math.floor(rem / 1000); SFX.tick(); }
 }

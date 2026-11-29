@@ -72,7 +72,7 @@ const TEMPLATE = `<div class="sk">
       <div id="sk-center"></div>
       <div id="sk-mats"></div>
     </div>
-    <div id="sk-status"></div>
+    <div id="sk-status" class="lk-still"></div>
     <div id="sk-actions"></div>
     <div class="sk-timer"><i id="sk-timer"></i></div>
     <div id="sk-hand"></div>
@@ -80,7 +80,7 @@ const TEMPLATE = `<div class="sk">
   <aside class="sk-side">
     <div class="sk-head"><b>💀 Hoa & Sọ</b><span id="sk-mode" class="muted small"></span></div>
     <div id="sk-omen"></div>
-    <div id="sk-log"></div>
+    <div id="sk-log" class="lk-still"></div>
     <div id="sk-emotes"></div>
     <div id="sk-tools"></div>
   </aside>
@@ -122,7 +122,7 @@ function renderMats() {
     const unfl = st.filter(d => !d.fl), fl = st.filter(d => d.fl);
     const hit = V.flip && V.flip.hit && V.flip.hit.includes(p);
     const ttl = CTX.skin.title(p);
-    return `<div class="mat${asked.includes(p) ? ' turn' : ''}${!pl.alive ? ' dead' : ''}${pl.ghost ? ' ghost' : ''}${p === m ? ' me' : ''}${flipping ? ' flipping' : ''}${canFlip(p) || (canHaunt() && pl.alive) ? ' can' : ''}${hit ? ' haunted' : ''}"
+    return `<div class="mat${asked.includes(p) ? ' turn' : ' lk-still'}${!pl.alive ? ' dead' : ''}${pl.ghost ? ' ghost' : ''}${p === m ? ' me' : ''}${flipping ? ' flipping' : ''}${canFlip(p) || (canHaunt() && pl.alive) ? ' can' : ''}${hit ? ' haunted' : ''}"
       data-p="${p}" style="--c:${col(p)};left:${pos[p].x}%;top:${pos[p].y}%">
       <div class="mat-head"><span class="av">${pl.alive ? (SEATS[p].label || '🙂') + CTX.skin.face(p, 'fill') : pl.ghost ? '👻' : '💀'}</span>
         <span class="mat-name">${pl.kind === 'bot' ? '<span class="bot">🤖 </span>' : ''}${CTX.skin.name(p, pl.name)}${off ? ' 📴' : ''}</span><span class="wins" title="Thử thách đã thắng">${wins}</span></div>
@@ -534,10 +534,10 @@ function tickTimers() {
   const now = Date.now(), turnMs = CTX.room().turnMs;
   const rem = deadline ? deadline - now : 0;
   const frac = !deadline || playing ? 0 : Math.max(0, Math.min(1, rem / turnMs));
-  ROOT.querySelectorAll('.mat .mat-timer i').forEach(i => { i.style.width = (i.closest('.mat').classList.contains('turn') ? frac * 100 : 0) + '%'; });
+  ROOT.querySelectorAll('.mat .mat-timer i').forEach(i => { i.style.transform = `translateX(${(i.closest('.mat').classList.contains('turn') ? frac * 100 : 0) - 100}%)`; });
   const mineAsked = $('#sk-status').classList.contains('mine') && !canHaunt();
   const tb = $('#sk-timer');
-  tb.style.width = (mineAsked ? frac * 100 : 0) + '%';
+  tb.style.transform = `translateX(${(mineAsked ? frac * 100 : 0) - 100}%)`;
   tb.classList.toggle('low', rem < 8000);
   if (mineAsked && rem > 0 && rem < 5000 && Math.floor(rem / 1000) !== tb._s) { tb._s = Math.floor(rem / 1000); SFX.tick(); }
 }

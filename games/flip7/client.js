@@ -73,7 +73,7 @@ const TEMPLATE = `<div class="f7">
     </div>
     <div id="f7-players"></div>
     <div class="f7-ctl">
-      <div id="f7-status"></div>
+      <div id="f7-status" class="lk-still"></div>
       <div class="f7-timer"><i id="f7-timer"></i></div>
       <div id="f7-actions"></div>
     </div>
@@ -81,7 +81,7 @@ const TEMPLATE = `<div class="f7">
   <aside class="f7-side">
     <div class="f7-head"><b>🃏 Flip 7</b><span id="f7-mode" class="muted small"></span></div>
     <div id="f7-count"></div>
-    <div id="f7-log"></div>
+    <div id="f7-log" class="lk-still"></div>
     <div id="f7-emotes"></div>
     <div id="f7-tools"></div>
   </aside>
@@ -100,7 +100,7 @@ function renderPlayers() {
     const extra = pl.mods.map(c => cardHTML(c)).join('') + (pl.sc ? cardHTML(pl.sc, 'sc') : '') + V.pend.filter(d => d.seat === p).map(d => cardHTML(d.card, 'waiting')).join('');
     const need = flipNeed(V.event), uniq = pl.nums.length;
     const pct = Math.min(100, (pl.total / V.target) * 100);
-    return `<div class="pb st-${pl.status}${p === m ? ' me' : ''}${p === dec ? ' turn' : ''}${p === V.dealer ? ' dealer' : ''}" data-p="${p}" style="--c:${col(p)}">
+    return `<div class="pb st-${pl.status}${p === m ? ' me' : ''}${p === dec ? ' turn' : ' lk-still'}${p === V.dealer ? ' dealer' : ''}" data-p="${p}" style="--c:${col(p)}">
       <div class="pb-head">
         <div class="av">${SEATS[p].label}${CTX.skin.face(p, 'fill')}</div>
         <div class="pb-name">${pl.kind === 'bot' ? '🤖 ' : ''}${CTX.skin.name(p, pl.name)}${CTX.skin.title(p)}${p === m ? ' <span class="tag">bạn</span>' : ''}${off ? ' 📴' : ''}
@@ -481,11 +481,11 @@ function tickTimers() {
   const frac = !deadline || playing || dec == null ? 0 : Math.max(0, Math.min(1, rem / turnMs));
   ROOT.querySelectorAll('.pb').forEach(el => {
     const i = el.querySelector('.pb-timer i');
-    if (i) i.style.width = (+el.dataset.p === dec ? frac * 100 : 0) + '%';
+    if (i) i.style.transform = `translateX(${(+el.dataset.p === dec ? frac * 100 : 0) - 100}%)`;
   });
   const mine = canAct();
   const tb = $('#f7-timer');
-  tb.style.width = (mine ? frac * 100 : 0) + '%';
+  tb.style.transform = `translateX(${(mine ? frac * 100 : 0) - 100}%)`;
   tb.classList.toggle('low', rem < 6000);
   if (mine && rem > 0 && rem < 5000 && Math.floor(rem / 1000) !== tb._s) { tb._s = Math.floor(rem / 1000); SFX.tick(); }
 }

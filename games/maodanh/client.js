@@ -703,7 +703,7 @@ function paintMeetTimer() {
 // ---------- màn hình lớn: vai trò / chết / đẩy ra / kết thúc ----------
 function full(html, cls = '', ms = 0) {
   const f = $('.mdn-full');
-  f.className = 'mdn-full ' + cls;
+  f.className = 'mdn-full lk-still ' + cls;
   f.innerHTML = html;
   clearTimeout(f._t);
   if (ms) f._t = setTimeout(() => f.classList.add('hidden'), ms);
@@ -760,7 +760,7 @@ function showOver() {
 }
 function showHelp() {
   const info = mapInfo();
-  UI.openModal(`<div class="help"><h2>🛸 Kẻ Mạo Danh — luật chơi</h2>
+  UI.openModal(`<div class="help"><h2>📖 Luật chơi — Kẻ Mạo Danh</h2>
     <h3>Mục tiêu</h3><ul><li><b>Phi Hành Đoàn</b>: làm xong mọi nhiệm vụ, hoặc bỏ phiếu đẩy hết Kẻ Mạo Danh ra ngoài.</li>
     <li><b>Kẻ Mạo Danh</b>: giết tới khi số Kẻ Mạo Danh bằng số người còn lại, hoặc để một sự cố nguy cấp (đồng hồ đỏ) hết giờ.</li></ul>
     <h3>Điều khiển</h3><ul><li>Đi: <b>WASD</b>/phím mũi tên, hoặc kéo trên màn hình (điện thoại).</li><li><b>E</b> dùng/làm nhiệm vụ · <b>R</b> báo cáo xác · <b>Q</b> giết · <b>F</b> kỹ năng · <b>G</b> vật phẩm · <b>X</b> phá hoại · <b>Tab</b> bản đồ (cả lúc họp) · <b>M</b> tắt mic.</li>
@@ -916,7 +916,7 @@ export default {
       <div class="mdn-joy hidden"><i></i></div>
       <div class="mdn-task hidden"><div class="mgw"><div class="mg"></div><button class="ghost mg-x" title="Đóng (Esc)">✕</button></div></div>
       <div class="mdn-map hidden"><div class="mm"><div class="mm-head"><b>🗺️ Bản đồ</b><button class="ghost" data-x>✕</button></div><canvas></canvas><div class="sabs hidden"></div></div></div>
-      <div class="mdn-meet hidden"></div>
+      <div class="mdn-meet lk-still hidden"></div>
       <div class="mdn-full hidden"></div>
     </div>`;
     cv = $('.mdn-cv'); g = cv.getContext('2d');

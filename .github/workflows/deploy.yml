@@ -23,7 +23,7 @@ jobs:
   test:
     name: Simulate + smoke test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: CSS animations stay on the GPU
+        run: node tools/csscheck.js
       - name: Simulate every game (bots only)
         shell: bash
         run: |
@@ -40,6 +42,17 @@ jobs:
             id=$(node -e "import('./${dir}manifest.js').then(m => console.log(m.default.id))")
             node tools/simulate.js "$id" 3
           done
+      - name: UI performance (headless Chrome)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HUB_DATA="$RUNNER_TEMP/perfdata" HUB_WORKERS=1 PORT=3100
+          node server.js > "$RUNNER_TEMP/perf-server.log" 2>&1 &
+          for attempt in {1..30}; do
+            curl --silent --fail "http://127.0.0.1:3100/" --output /dev/null && break
+            sleep 1
+          done
+          node tools/perf.js 3100 "$HUB_DATA" || { cat "$RUNNER_TEMP/perf-server.log"; exit 1; }
       - name: Build image
         run: docker build --pull -t gamehub:test .
       - name: Start container and run smoke test

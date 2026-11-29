@@ -94,7 +94,7 @@ const TEMPLATE = `<div class="cp">
       <div id="cp-center"></div>
       <div id="cp-mats"></div>
     </div>
-    <div id="cp-status"></div>
+    <div id="cp-status" class="lk-still"></div>
     <div class="cp-timer"><i id="cp-timer"></i></div>
     <div id="cp-actions"></div>
     <div id="cp-hand"></div>
@@ -103,7 +103,7 @@ const TEMPLATE = `<div class="cp">
     <div class="cp-head"><b>🎭 Coup</b><span id="cp-mode" class="muted small"></span></div>
     <div id="cp-roles"></div>
     <div id="cp-event"></div>
-    <div id="cp-log"></div>
+    <div id="cp-log" class="lk-still"></div>
     <div id="cp-emotes"></div>
     <div id="cp-tools"></div>
   </aside>
@@ -141,7 +141,7 @@ function renderMats() {
     const role = Pd && Pd.by === p ? 'actor' : Pd && Pd.t === p ? 'target' : Pd && Pd.block && Pd.block.by === p ? 'blocker' : '';
     const can = targetPick && targetPick.list.includes(p);
       const ttl = CTX.skin.title(p);
-      return `<div class="mat${asked.includes(p) ? ' turn' : ''}${!pl.alive ? ' dead' : ''}${pl.ghost ? ' ghost' : ''}${p === m ? ' me' : ''}${role ? ' ' + role : ''}${can ? ' can' : ''}${passed ? ' passed' : ''}"
+      return `<div class="mat${asked.includes(p) ? ' turn' : ' lk-still'}${!pl.alive ? ' dead' : ''}${pl.ghost ? ' ghost' : ''}${p === m ? ' me' : ''}${role ? ' ' + role : ''}${can ? ' can' : ''}${passed ? ' passed' : ''}"
       data-p="${p}" style="--c:${col(p)};left:${pos[p].x}%;top:${pos[p].y}%">
       <div class="mat-head"><span class="av">${pl.alive ? (SEATS[p].label || '🙂') + CTX.skin.face(p, 'fill') : pl.ghost ? '👻' : '💀'}</span>
         <span class="mat-name">${pl.kind === 'bot' ? '<span class="bot">🤖 </span>' : ''}${CTX.skin.name(p, pl.name)}${off ? ' 📴' : ''}</span>
@@ -699,10 +699,10 @@ function tickTimers() {
   const now = Date.now(), full = V.phase === 'react' ? V.reactMs : CTX.room().turnMs;
   const rem = deadline ? deadline - now : 0;
   const frac = !deadline || playing ? 0 : Math.max(0, Math.min(1, rem / full));
-  ROOT.querySelectorAll('.mat .mat-timer i').forEach(i => { i.style.width = (i.closest('.mat').classList.contains('turn') ? frac * 100 : 0) + '%'; });
+  ROOT.querySelectorAll('.mat .mat-timer i').forEach(i => { i.style.transform = `translateX(${(i.closest('.mat').classList.contains('turn') ? frac * 100 : 0) - 100}%)`; });
   const mineAsked = $('#cp-status').classList.contains('mine') && !(me() && !me().alive);
   const tb = $('#cp-timer');
-  tb.style.width = (mineAsked ? frac * 100 : 0) + '%';
+  tb.style.transform = `translateX(${(mineAsked ? frac * 100 : 0) - 100}%)`;
   tb.classList.toggle('low', rem < Math.min(8000, full * 0.4));
   if (mineAsked && rem > 0 && rem < 4000 && Math.floor(rem / 1000) !== tb._s) { tb._s = Math.floor(rem / 1000); SFX.tick(); }
 }

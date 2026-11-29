@@ -82,7 +82,7 @@ const TEMPLATE = `<div class="ig">
         <div id="ig-path"></div>
       </div>
     </div>
-    <div id="ig-status"></div>
+    <div id="ig-status" class="lk-still"></div>
     <div class="ig-timer"><i id="ig-timer"></i></div>
     <div id="ig-actions"></div>
     <div id="ig-charms"></div>
@@ -90,7 +90,7 @@ const TEMPLATE = `<div class="ig">
   <aside class="ig-side">
     <div class="ig-head"><b>💎 Kho Báu Inca</b><span id="ig-mode" class="muted small"></span></div>
     <div id="ig-tent"></div>
-    <div id="ig-log"></div>
+    <div id="ig-log" class="lk-still"></div>
     <div id="ig-emotes"></div>
     <div id="ig-tools"></div>
   </aside>
@@ -110,7 +110,8 @@ function renderPlayers() {
     }
     const tent = pl.tent != null ? `⛺ <b>${pl.tent}</b>` : '⛺ ?';
     const arts = pl.arts.map(a => ARTIFACTS[a.a].icon).join('');
-    return `<div class="pp st-${pl.status}${p === m ? ' me' : ''}${deciding && pl.status === 'in' && !pl.locked ? ' wait' : ''}" data-p="${p}" style="--c:${col(p)}">
+    // mọi người chọn cùng lúc nên không có "người tới lượt" → tên/danh hiệu đều đứng yên (.lk-still, đỡ vẽ lại liên tục)
+    return `<div class="pp st-${pl.status}${p === m ? ' me' : ''}${deciding && pl.status === 'in' && !pl.locked ? ' wait' : ''} lk-still" data-p="${p}" style="--c:${col(p)}">
       <div class="av">${pl.status === 'dead' ? '💀' : SEATS[p].label + CTX.skin.face(p, 'fill')}</div>
       <div class="pp-body">
         <div class="pp-name">${pl.kind === 'bot' ? '🤖 ' : ''}${CTX.skin.name(p, pl.name)}${CTX.skin.title(p)}${p === m ? ' <span class="tag">bạn</span>' : ''}${off ? ' 📴' : ''}</div>
@@ -545,11 +546,11 @@ function tickTimers() {
   const frac = !deadline || playing || V.phase !== 'decide' ? 0 : Math.max(0, Math.min(1, rem / turnMs));
   ROOT.querySelectorAll('.pp').forEach(el => {
     const pl = P(+el.dataset.p), i = el.querySelector('.pp-timer i');
-    if (i) i.style.width = (pl && pl.status === 'in' && !pl.locked ? frac * 100 : 0) + '%';
+    if (i) i.style.transform = `translateX(${(pl && pl.status === 'in' && !pl.locked ? frac * 100 : 0) - 100}%)`;
   });
   const mine = canDecide();
   const tb = $('#ig-timer');
-  tb.style.width = (mine ? frac * 100 : 0) + '%';
+  tb.style.transform = `translateX(${(mine ? frac * 100 : 0) - 100}%)`;
   tb.classList.toggle('low', rem < 6000);
   if (mine && rem > 0 && rem < 5000 && Math.floor(rem / 1000) !== tb._s) { tb._s = Math.floor(rem / 1000); SFX.tick(); }
 }
