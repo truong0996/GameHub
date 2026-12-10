@@ -92,9 +92,11 @@ jobs:
         with:
           node-version: 24
       - name: Deploy with Wrangler
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npm install --no-save --allow-scripts=esbuild,workerd wrangler@4
+          npx --no-install wrangler deploy
       - name: Verify public HTTPS
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors \
