@@ -94,9 +94,10 @@ jobs:
       - name: Deploy with Wrangler
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npm install --no-save --allow-scripts=esbuild,workerd wrangler@4
-          npx --no-install wrangler deploy
+          npm install -g --allow-scripts=esbuild,workerd wrangler@4
+          wrangler deploy
       - name: Verify public HTTPS
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors \
