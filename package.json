@@ -10,8 +10,6 @@
   "scripts": {
     "start": "node server.js",
     "online": "node server.js --online",
-    "cf:dev": "wrangler dev",
-    "cf:deploy": "wrangler deploy",
     "sim": "node tools/simulate.js",
     "smoke": "node tools/smoke.js",
     "load": "node tools/load.js"

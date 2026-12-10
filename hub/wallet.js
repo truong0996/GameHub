@@ -3,12 +3,14 @@
 // cho cả lịch sử cũ, như bảng xếp hạng. Chỉ lưu đồ đã mua, đồ đang trang bị và tổng đã tiêu. Số dư = kiếm được − đã tiêu.
 // Giới hạn mỗi ngày: credit trong ngày = min(dayCap, tổng credit thô các ván trong ngày) — bằng đúng cách cộng dồn từng ván rồi chặn.
 import { weightOf } from './stats.js';
-import { tx, dayOf, creditSql } from './schema.js';
+import { tx } from './db.js';
 import { CREDIT, ITEM, COSMETIC, WEAR, itemPrice } from '../public/shop-data.js';
 import { ACHIEVEMENT, TITLE } from '../public/achievements-data.js';
 
+const DAY_MS = 86400000;
+const TZ_MS = 7 * 3600000;                 // giới hạn mỗi ngày tính theo giờ Việt Nam
 const LOOK_TTL = 60000;                    // đồ đang mặc được nhớ tạm trong RAM (tiến trình khác đổi thì được báo qua forget())
-export { dayOf };
+export const dayOf = t => Math.floor((t + TZ_MS) / DAY_MS);
 
 // Credit thô của một người trong một ván (chưa áp giới hạn ngày). Ván bỏ dở = 0.
 export function creditOf(m, x) {
@@ -24,15 +26,14 @@ export function lookOfRow(u) {
   return Object.keys(out).length ? out : null;
 }
 // Câu SQL tổng credit kiếm được từ ván đấu của một tài khoản (dùng chung với luồng báo cáo).
-const CREDIT_EXPR = creditSql('dur', 'rank');
-export const EARNED_SQL = `SELECT COALESCE(SUM(MIN(?, s)), 0) n FROM (SELECT SUM(${CREDIT_EXPR}) s FROM mp WHERE acct = ? GROUP BY day)`;
+export const EARNED_SQL = 'SELECT COALESCE(SUM(MIN(?, s)), 0) n FROM (SELECT SUM(credit(dur, rank)) s FROM mp WHERE acct = ? GROUP BY day)';
 
 export function createWallet(db) {
   const q = {
     row: db.prepare('SELECT owned, eq, spent, bag FROM wallet WHERE acct = ?'),
     save: db.prepare('INSERT INTO wallet (acct, owned, eq, spent, bag) VALUES (?, ?, ?, ?, ?) ON CONFLICT(acct) DO UPDATE SET owned = excluded.owned, eq = excluded.eq, spent = excluded.spent, bag = excluded.bag'),
     earned: db.prepare(EARNED_SQL),
-    today: db.prepare(`SELECT COALESCE(SUM(${CREDIT_EXPR}), 0) n FROM mp WHERE acct = ? AND day = ?`),
+    today: db.prepare('SELECT COALESCE(SUM(credit(dur, rank)), 0) n FROM mp WHERE acct = ? AND day = ?'),
     ach: db.prepare('SELECT id FROM achievements WHERE acct = ?'),
   };
   const looks = new Map();                 // acct → { at, look }

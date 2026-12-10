@@ -1,7 +1,7 @@
 // Hệ thống thành tựu của hub (bảng achievements + ach_prog trong hub.db).
 // Theo dõi sự kiện trong ván cho từng game (TRACKERS) và chấm mở khoá thành tựu chung + thành tựu riêng khi ván kết thúc hợp lệ (!aborted).
 // Thành tựu mở khoá thưởng credit (không bị tính vào giới hạn ngày) và/hoặc danh hiệu (thêm vào ví để trang bị).
-import { tx } from './schema.js';
+import { tx } from './db.js';
 import { ACHIEVEMENTS, ACHIEVEMENT } from '../public/achievements-data.js';
 
 const MARATHON_MS = 15 * 60 * 1000;

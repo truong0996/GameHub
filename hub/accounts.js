@@ -3,30 +3,23 @@
 // scrypt chạy bất đồng bộ (luồng nền của libuv) nên hàng loạt người đăng nhập cùng lúc không làm khựng các phòng đang chơi.
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { tx } from './schema.js';
+import { tx } from './db.js';
 
 const MAX_FAILS = 5;              // sai PIN liên tiếp chừng này lần thì khoá tạm
 const LOCK_MS = 60000;
 const TOKENS_PER_USER = 10;       // mỗi người đăng nhập tối đa chừng này máy, máy cũ nhất bị đăng xuất
-const PBKDF2_ITER = 50000;        // vừa đủ nhanh cho giới hạn CPU 10ms của Cloudflare Workers Free
 
 const scrypt = promisify(crypto.scrypt);
+const pbkdf2 = promisify(crypto.pbkdf2);
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
-const keyOf = name => name.normalize('NFC').toLowerCase();
-export const cleanName = s => String(s || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16);
-
-async function pbkdf2Hex(pin, salt, iter) {
-  const enc = new TextEncoder();
-  const key = await globalThis.crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
-  const bits = await globalThis.crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt), iterations: iter }, key, 256);
-  return Buffer.from(bits).toString('hex');
-}
 const eqHex = (a, b) => {
   const ba = Buffer.from(a, 'hex'), bb = Buffer.from(b, 'hex');
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
 };
+const keyOf = name => name.normalize('NFC').toLowerCase();
+export const cleanName = s => String(s || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16);
 
-export function createAccounts(db, { hashAlg = 'scrypt' } = {}) {
+export function createAccounts(db) {
   const q = {
     byKey: db.prepare('SELECT * FROM users WHERE nkey = ?'),
     byId: db.prepare('SELECT id, name FROM users WHERE id = ?'),
@@ -41,16 +34,14 @@ export function createAccounts(db, { hashAlg = 'scrypt' } = {}) {
     setFail: db.prepare('INSERT INTO fails (k, n, until) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = excluded.n, until = excluded.until'),
     clearFail: db.prepare('DELETE FROM fails WHERE k = ?'),
   };
-  const hashPin = async (pin, salt) =>
-    hashAlg === 'pbkdf2'
-      ? `p2$${PBKDF2_ITER}$${await pbkdf2Hex(pin, salt, PBKDF2_ITER)}`
-      : (await scrypt(pin, salt, 32)).toString('hex');
+  const hashPin = async (pin, salt) => (await scrypt(pin, salt, 32)).toString('hex');
   async function verifyPin(pin, salt, stored) {
     if (stored.startsWith('p2$')) {
       const [, it, hex] = stored.split('$');
-      return eqHex(await pbkdf2Hex(pin, salt, Number(it) || PBKDF2_ITER), hex);
+      const derived = (await pbkdf2(pin, salt, Number(it) || 50000, 32, 'sha256')).toString('hex');
+      return eqHex(derived, hex);
     }
-    return eqHex((await scrypt(pin, salt, 32)).toString('hex'), stored);
+    return eqHex(await hashPin(pin, salt), stored);
   }
   const pub = u => ({ id: u.id, name: u.name });
 
@@ -93,10 +84,7 @@ export function createAccounts(db, { hashAlg = 'scrypt' } = {}) {
         q.setFail.run(k, n, n >= MAX_FAILS ? now + LOCK_MS : 0);
         throw new Error('Sai mã PIN');
       }
-      // Tài khoản cũ dùng scrypt → tự nâng sang PBKDF2 để lần đăng nhập sau nhanh gọn trên Workers Free.
-      if (hashAlg === 'pbkdf2' && !u.hash.startsWith('p2$')) {
-        q.setHash.run(await hashPin(String(pin || ''), u.salt), u.id);
-      }
+      if (u.hash.startsWith('p2$')) q.setHash.run(await hashPin(String(pin || ''), u.salt), u.id);
       if (f.n) q.clearFail.run(k);
       return issue(u);
     },

@@ -1,7 +1,7 @@
 // Lõi hub: phòng chơi, thành viên, ghế, chủ phòng, vòng đời ván chơi, bot, hẹn giờ, tick real-time.
 // Mọi game cắm vào qua interface mô tả trong CLAUDE.md (manifest.js + server.js).
 import crypto from 'node:crypto';
-import { catalogEntry, defaultOpts } from './catalog.js';
+import { catalogEntry, defaultOpts } from './registry.js';
 import { ranksOf } from './stats.js';
 import { split, diff, full } from '../public/delta.js';
 
@@ -38,7 +38,7 @@ export function shardOf(code, shards) {
 // Chạy nhiều tiến trình (server.js): tiến trình thứ `shard` trong `shards` chỉ giữ phòng có shardOf(mã) === shard;
 // onAcct(id) = báo các tiến trình khác rằng ảnh/đồ trang trí của tài khoản này vừa đổi (họ gọi hub.acctChanged(id)).
 export function createHub({ games, lanUrls = () => [], publicUrl = () => null, accounts = null, stats = null, wallet = null, avatars = null, achievements = null,
-  shard = 0, shards = 1, onAcct = () => {}, autoSweep = true }) {
+  shard = 0, shards = 1, onAcct = () => {} }) {
   const rooms = new Map();
   const catalog = [...games.values()].map(catalogEntry).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
 
@@ -415,7 +415,7 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
         if (m.conns.size || r.host !== m.uid) return;
         const next = [...r.members.values()].find(x => x.conns.size);
         if (next) { r.host = next.uid; broadcastRoom(r); }
-      }, HOST_HANDOVER_MS)?.unref?.();
+      }, HOST_HANDOVER_MS).unref();
     }
     // Trả lời trước (để client biết uid của mình), rồi mới gửi trạng thái phòng/ván.
     function welcome(r, m) {
@@ -730,14 +730,14 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     ws.on('close', detach);
   }
 
-  // Dọn phòng bỏ hoang. Trên Cloudflare DO tắt autoSweep và gọi sweepIdle() qua alarm để không chặn hibernate.
-  function sweepIdle(now = Date.now()) {
+  // Dọn phòng bỏ hoang.
+  setInterval(() => {
+    const now = Date.now();
     for (const [code, r] of rooms) {
       const conns = [...r.members.values()].reduce((n, m) => n + m.conns.size, 0);
       if (!conns && now - r.touched > ROOM_IDLE_MS) { stopMatch(r); rooms.delete(code); }
     }
-  }
-  if (autoSweep) setInterval(sweepIdle, 60000)?.unref?.();
+  }, 60000).unref();
 
   // Ảnh đại diện / đồ trang trí của tài khoản `id` vừa đổi (ở tiến trình này hoặc tiến trình khác báo sang):
   // bỏ bản nhớ tạm rồi vẽ lại mọi phòng có tài khoản đó (kể cả đang giữa ván). av: true = ảnh do chính tiến trình này lưu.
@@ -764,5 +764,5 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     return { rooms: rooms.size, playing, conns };
   }
 
-  return { handleConnection, catalog, rooms, acctChanged, load, sweepIdle };
+  return { handleConnection, catalog, rooms, acctChanged, load };
 }

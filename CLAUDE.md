@@ -28,14 +28,13 @@ server.js            primary process (accepts TCP, hands sockets off by room cod
                      WebSocket /ws, GET /api/report, GET /api/health; loads games; prints LAN URLs; --online starts tunnel
 hub/tunnel.js        runs cloudflared (or npx cloudflared) quick tunnel, captures *.trycloudflare.com URL, closes with server
 hub/ws.js            custom RFC 6455 WebSocket server with ping/pong dead-connection detection
-hub/registry.js      loads games/*/ (manifest.js + server.js), validates interface, builds client catalog (pure helpers in hub/catalog.js)
+hub/registry.js      loads games/*/ (manifest.js + server.js), validates interface, builds client catalog
 hub/rooms.js         rooms, members, seats, host transfer, kicks, bots, turn timers, real-time ticks, match recording, message protocol,
                      shardOf(roomCode) → owning worker, delta state broadcasting
-hub/schema.js        runtime-agnostic SQLite schema, tx() helper (Node BEGIN IMMEDIATE / DO transactionSync), pure SQL wSql/creditSql
-hub/db.js            SQLite <data>/hub.db (node:sqlite): opens DB, re-exports schema/tx, one-time migration from legacy JSON files
-hub/accounts.js      username + PIN accounts (async scrypt + PBKDF2 for Cloudflare), login tokens, failed-PIN lockout → users/tokens/fails tables
+hub/db.js            SQLite <data>/hub.db (node:sqlite): schema, transactions, one-time migration from legacy JSON files
+hub/accounts.js      username + PIN accounts (async scrypt), login tokens, failed-PIN lockout → users/tokens/fails tables
 hub/stats.js         match recording (matches/mp tables), ranksOf (placements from result()), scoreRows (−1…+1 match scores), weightOf
-hub/report.js        GET /api/report leaderboard: background thread hub/report-worker.js + shared hub/report-core.js, 30s cache, top 200 + top 20 H2H
+hub/report.js        GET /api/report leaderboard: background thread hub/report-worker.js (aggregated SQL), 30s cache, top 200 + top 20 H2H
 hub/wallet.js        credit wallet (computed via SQL from match history + achievement coins) + owned/equipped cosmetics + consumable cards (bag) → wallet table; in-RAM look cache
 hub/achievements.js  achievements: per-game event TRACKERS + general checks on match end → achievements/ach_prog tables; grants coins + titles
 hub/avatars.js       uploaded avatars → data/avatars/<accountId>.<jpg|png|webp>, served at GET /avatar/<id>?v=<hash>
@@ -60,8 +59,8 @@ games/splendor/      Splendor (turn-based; post-action prompts — discard gems,
 games/vedoan/        Draw & Guess / Vẽ Đoán (real-time skribbl-style: sequenced stroke events + periodic keyframes, hidden word via view, chatTo for solved players)
 games/_template/     ⚡ Reflex / Phản Xạ (real-time) — minimal template game; copy this folder when building a new game
 tools/               simulate.js, smoke.js, load.js
-cloudflare/, wrangler.jsonc  Cloudflare Workers (Free tier) deployment: Static Assets (via build-assets.mjs, excluding server*) + SQLite Durable Object (HubDO)
-.github/workflows/   deploy.yml: push/PR → csscheck + simulate + perf + smoke + CF asset check; push main → Cloudflare Workers deploy (wrangler-action)
+Dockerfile, deploy/  Azure Container Apps deployment: azure-setup.sh (one-time infra), containerapp.yaml (app config, applied on CI deploy)
+.github/workflows/   deploy.yml: push/PR → simulate + smoke; push main → ghcr.io image → Azure (push main = prod deploy, resets active rooms)
 ```
 The server only serves files inside `public/` and `games/<dir>/` — **excluding** `server.js` (and any file/folder prefixed `server*`) inside games, so hidden logic/word lists are never exposed. Shared server+client modules (such as `rules.js` or `data.js`) must be named without the `server` prefix.
 

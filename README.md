@@ -62,21 +62,19 @@ The hub automatically spawns **one room worker process per CPU core** (`HUB_WORK
 - `node tools/load.js <game> [rooms] [players/room] [seconds] [port]`: spins up bot-filled rooms for load testing. Benchmarked on an i7-1260P laptop: 500 *Impostor* rooms (5,000 players + bots, 2,000 connections) across 8 workers at ~80% per core and ~40ms p99 latency.
 - Vertically scales with CPU cores on a single host; multi-host scaling would require an external room-code router (not yet implemented).
 
-## Cloudflare Workers Deployment (CI/CD)
+## Azure Deployment (CI/CD)
 
-Production runs on **Cloudflare Workers (Free tier)**:
-- **Static assets** (`public/` + `games/*/` excluding `server*` files) are built by [`cloudflare/build-assets.mjs`](cloudflare/build-assets.mjs) and served via Workers Static Assets.
-- **Rooms, WebSockets & SQLite storage** run in a singleton SQLite-backed Durable Object (`HubDO` in [`cloudflare/hub-do.js`](cloudflare/hub-do.js)) using the WebSocket Hibernation API (hibernates at 0 GB-s when no rooms are active; no 10–20s cold start). Avatars are stored in DO SQLite and edge-cached at `/avatar/<id>?v=<hash>`.
-- Local LAN mode (`node server.js` / `npm run online`) continues to work side-by-side with zero dependencies.
+Production runs on **Azure Container Apps** (Consumption plan, Australia East): scales to zero when idle (~free, ~10–20s cold start for the first player). Max 1 replica since active rooms live in RAM. At 0.25 vCPU, it runs a single process (`HUB_WORKERS=1`). Server `data/` is mounted on an **Azure Files share** (`hubdata` at `/app/data`) so accounts, match history, and wallets persist across deploys. Because SMB shares do not support SQLite WAL or byte-range locks reliably, `HUB_DB_WAL=0` is set and the share is mounted with `nobrl`.
 
 GitHub Actions workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
-- **Every push/PR to `main`**: runs `csscheck`, bot simulations (`simulate`, 3 matches per game), headless Chrome UI `perf`, Node WebSocket `smoke` tests, and verifies Cloudflare asset packaging does not leak any `server*` files.
-- **Push to `main`** (or manual *Run workflow*): deploys via `cloudflare/wrangler-action@v3` (requires `CLOUDFLARE_API_TOKEN` in repository Secrets) and verifies `https://…/`, `/api/health`, and `/api/report`.
+- **Every push/PR to `main`**: runs bot simulations (`simulate`, 3 matches per game), builds the Docker image, starts the container, and runs WebSocket `smoke` tests.
+- **Push to `main`** (or manual *Run workflow*): pushes the image to `ghcr.io/truong0996/gamehub`, authenticates to Azure via OIDC (managed identity, no stored secrets), creates/updates the app from [`deploy/containerapp.yaml`](deploy/containerapp.yaml), and verifies `https://…/` and `/api/report`. Redeploying restarts the container, clearing active in-RAM rooms (accounts & history are preserved).
+
+First-time infrastructure provisioning: `az login` to the target subscription → `bash deploy/azure-setup.sh` (creates resource group, storage + share, environment, managed identity) → set the 3 Actions variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` printed by the script → push. The `gamehub` package on `ghcr.io` must be **Public** so Azure can pull without credentials.
 
 Useful commands:
-- Local Cloudflare preview: `npm run cf:dev` (`wrangler dev`)
-- Manual deploy: `npm run cf:deploy` (`wrangler deploy`)
-- Migrate data from a local `data/` directory: `MIGRATE_SECRET=<secret> node cloudflare/migrate-data.mjs <dataDir> <workerUrl>`
+- Stream logs: `az containerapp logs show -g rg-celestials-hub -n celestials-hub --follow`
+- Download data backup: `az storage file download-batch -s hubdata -d <dir> --account-name <storage>`
 
 ## Development
 
