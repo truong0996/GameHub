@@ -6,7 +6,7 @@
 // và cùng một game thì bàn đông (lâu hơn) cũng nặng hơn bàn vắng.
 // Chỉ số xếp hạng (−100…+100) = trung bình có trọng số, cộng thêm PRIOR ván hoà ảo để vài ván ăn may không vọt lên đầu:
 //   chỉ số = Σ(trọng số × điểm ván) / (Σ trọng số + PRIOR) × 100. Vắng mặt không thiệt cũng không lợi.
-import { insertMatch, tx } from './db.js';
+import { dayOf, tx } from './schema.js';
 
 export const MIN_GAMES = 5;       // ít ván hơn thì bảng xếp hạng gắn nhãn "chưa đủ ván"
 export const PRIOR = 3;           // số "ván hoà ảo" (trọng số 1) cộng vào mẫu số
@@ -44,6 +44,17 @@ export function scoreRows(m) {
   return m.players.filter(x => x.acct).map(x => ({
     acct: x.acct, rank: x.rank ?? null, d: ppl.length >= 2 && x.rank != null ? delta.get(x.acct) / (ppl.length - 1) : null,
   }));
+}
+
+// Ghi một ván (rec như dòng matches.jsonl cũ). Trả id ván.
+export function insertMatch(db, rec) {
+  const ins = db.prepare('INSERT INTO matches (at, dur, room, game, aborted, by, rec) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const mid = Number(ins.run(rec.at, rec.dur || 0, rec.room || null, rec.game, rec.aborted ? 1 : 0, rec.by || null, JSON.stringify(rec)).lastInsertRowid);
+  if (!rec.aborted) {
+    const add = db.prepare('INSERT INTO mp (mid, acct, at, day, game, dur, rank, d) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const x of scoreRows(rec)) add.run(mid, x.acct, rec.at, dayOf(rec.at), rec.game, rec.dur || 0, x.rank, x.d);
+  }
+  return mid;
 }
 
 export function createStats(db) {

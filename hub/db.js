@@ -8,33 +8,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { weightOf, scoreRows } from './stats.js';
-import { creditOf, dayOf } from './wallet.js';
+import { SCHEMA, tx } from './schema.js';
+import { weightOf, insertMatch } from './stats.js';
+import { creditOf } from './wallet.js';
 import { COSMETIC, WEAR } from '../public/shop-data.js';
 import { ACHIEVEMENT } from '../public/achievements-data.js';
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, nkey TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER);
-CREATE TABLE IF NOT EXISTS tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS tokens_id ON tokens(id, at);
-CREATE TABLE IF NOT EXISTS fails (k TEXT PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL);
--- Một dòng mỗi ván đã ghi; rec = bản ghi đầy đủ dạng JSON { at, dur, room, game, opts, aborted?, by?, players } để hiện "ván gần đây".
-CREATE TABLE IF NOT EXISTS matches (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, dur INTEGER NOT NULL, room TEXT, game TEXT NOT NULL,
-  aborted INTEGER NOT NULL DEFAULT 0, by TEXT, rec TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS matches_at ON matches(at);
-CREATE INDEX IF NOT EXISTS matches_game ON matches(game, at);
--- Một dòng cho mỗi tài khoản trong một ván KHÔNG bỏ dở: thứ hạng + điểm ván d (−1…+1, null = không xếp hạng / bàn < 2 tài khoản).
--- Trọng số và credit KHÔNG lưu — tính lúc đọc từ dur (hàm w() / credit() đăng ký bên dưới) nên đổi công thức là áp dụng cho cả lịch sử.
-CREATE TABLE IF NOT EXISTS mp (mid INTEGER NOT NULL, acct TEXT NOT NULL, at INTEGER NOT NULL, day INTEGER NOT NULL, game TEXT NOT NULL,
-  dur INTEGER NOT NULL, rank INTEGER, d REAL);
-CREATE INDEX IF NOT EXISTS mp_acct ON mp(acct, at);
-CREATE INDEX IF NOT EXISTS mp_at ON mp(at);
-CREATE INDEX IF NOT EXISTS mp_mid ON mp(mid);
-CREATE TABLE IF NOT EXISTS wallet (acct TEXT PRIMARY KEY, owned TEXT NOT NULL, eq TEXT NOT NULL, spent INTEGER NOT NULL, bag TEXT NOT NULL DEFAULT '{}');
-CREATE TABLE IF NOT EXISTS achievements (acct TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (acct, id));
-CREATE TABLE IF NOT EXISTS ach_prog (acct TEXT NOT NULL, k TEXT NOT NULL, v INTEGER NOT NULL, PRIMARY KEY (acct, k));
-CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-`;
+export { SCHEMA, tx, insertMatch };
 
 export const dbFile = dir => path.join(dir, 'hub.db');
 
@@ -53,23 +33,6 @@ export function openDb(dir, { readOnly = false } = {}) {
   db.function('w', { deterministic: true }, dur => weightOf(dur));
   db.function('credit', { deterministic: true }, (dur, rank) => creditOf({ dur }, { acct: 1, rank }));
   return db;
-}
-
-// Chạy fn trong một giao dịch (BEGIN IMMEDIATE: giữ quyền ghi ngay từ đầu, tránh hai tiến trình cùng đọc-rồi-ghi đè nhau).
-export function tx(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
-}
-
-// Ghi một ván (rec như dòng matches.jsonl cũ). Trả id ván.
-export function insertMatch(db, rec) {
-  const ins = db.prepare('INSERT INTO matches (at, dur, room, game, aborted, by, rec) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  const mid = Number(ins.run(rec.at, rec.dur || 0, rec.room || null, rec.game, rec.aborted ? 1 : 0, rec.by || null, JSON.stringify(rec)).lastInsertRowid);
-  if (!rec.aborted) {
-    const add = db.prepare('INSERT INTO mp (mid, acct, at, day, game, dur, rank, d) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-    for (const x of scoreRows(rec)) add.run(mid, x.acct, rec.at, dayOf(rec.at), rec.game, rec.dur || 0, x.rank, x.d);
-  }
-  return mid;
 }
 
 // Chuyển dữ liệu từ file JSON cũ (chỉ khi bảng tương ứng còn trống) rồi xoá file đó. Gọi một lần lúc khởi động, trước khi tách tiến trình.

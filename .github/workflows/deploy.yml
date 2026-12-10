@@ -1,7 +1,7 @@
 name: Test and deploy
 
-# Mọi push/PR vào main: chạy mô phỏng tất cả game + smoke test trong container.
-# Push vào main (hoặc chạy tay): đẩy ảnh lên ghcr.io rồi cập nhật Azure Container Apps.
+# Mọi push/PR vào main: kiểm tra CSS GPU, mô phỏng tất cả game, đo hiệu năng UI, kiểm tra đóng gói Cloudflare + smoke test.
+# Push vào main (hoặc chạy tay): triển khai lên Cloudflare Workers (cần secret CLOUDFLARE_API_TOKEN trong GitHub Settings).
 on:
   push:
     branches: [main]
@@ -13,15 +13,11 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/gamehub
-  AZ_RG: rg-celestials-hub
-  AZ_APP: celestials-hub
-  AZ_ENV: cae-celestials-hub
-  AZ_LOCATION: australiaeast
+  CF_URL: https://celestials-hub.celestials-game-hub.workers.dev
 
 jobs:
   test:
-    name: Simulate + smoke test
+    name: Simulate + perf + smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -48,94 +44,66 @@ jobs:
           set -euo pipefail
           export HUB_DATA="$RUNNER_TEMP/perfdata" HUB_WORKERS=1 PORT=3100
           node server.js > "$RUNNER_TEMP/perf-server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
             curl --silent --fail "http://127.0.0.1:3100/" --output /dev/null && break
             sleep 1
           done
           node tools/perf.js 3100 "$HUB_DATA" || { cat "$RUNNER_TEMP/perf-server.log"; exit 1; }
-      - name: Build image
-        run: docker build --pull -t gamehub:test .
-      - name: Start container and run smoke test
+      - name: Smoke test (Node LAN server)
         shell: bash
         run: |
           set -euo pipefail
-          docker run -d --name gamehub-test --read-only --cap-drop ALL \
-            --security-opt no-new-privileges:true \
-            --tmpfs /app/data:rw,uid=1000,gid=1000,mode=0700 gamehub:test
+          export HUB_DATA="$RUNNER_TEMP/smokedata" HUB_WORKERS=1 PORT=3101
+          node server.js > "$RUNNER_TEMP/smoke-server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
-            if docker exec gamehub-test node -e "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
-              break
-            fi
-            echo "Waiting for app ($attempt/30)"
+            curl --silent --fail "http://127.0.0.1:3101/" --output /dev/null && break
             sleep 1
           done
           # Kho Báu Inca chọn cùng lúc nên 2 client đi được ngay, không phụ thuộc thứ tự lượt ngẫu nhiên.
-          docker exec gamehub-test node tools/smoke.js incagold 3000 15
-      - name: Container logs
-        if: failure()
-        run: docker logs gamehub-test
-      - name: Clean up
-        if: always()
-        run: docker rm -f gamehub-test || true
+          node tools/smoke.js incagold 3101 12 || { cat "$RUNNER_TEMP/smoke-server.log"; exit 1; }
+      - name: Build Cloudflare assets & verify no server* leak
+        shell: bash
+        run: |
+          set -euo pipefail
+          node cloudflare/build-assets.mjs
+          if find cloudflare/dist-assets -iname 'server*' | grep -q .; then
+            echo "::error::Phát hiện file server* bị lọt vào cloudflare/dist-assets!"
+            exit 1
+          fi
 
   deploy:
-    name: Deploy to Azure Container Apps
+    name: Deploy to Cloudflare Workers
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     concurrency:
       group: gamehub-production
       cancel-in-progress: false
-    permissions:
-      contents: read
-      packages: write   # đẩy ảnh lên ghcr.io
-      id-token: write   # đăng nhập Azure bằng OIDC, không cần mật khẩu
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: docker/login-action@v3
+      - uses: actions/setup-node@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+          node-version: 24
+      - name: Deploy with Wrangler
+        uses: cloudflare/wrangler-action@v3
         with:
-          context: .
-          push: true
-          pull: true
-          tags: |
-            ${{ env.IMAGE }}:${{ github.sha }}
-            ${{ env.IMAGE }}:latest
-      - uses: azure/login@v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Create or update the Container App
-        shell: bash
-        env:
-          IMAGE_REF: ${{ env.IMAGE }}:${{ github.sha }}
-        run: |
-          set -euo pipefail
-          az extension add --name containerapp --upgrade --only-show-errors -y
-          export IMAGE_REF AZ_LOCATION
-          export AZ_ENV_ID=$(az containerapp env show -g "$AZ_RG" -n "$AZ_ENV" --query id -o tsv)
-          envsubst < deploy/containerapp.yaml > "$RUNNER_TEMP/app.yaml"
-          if az containerapp show -g "$AZ_RG" -n "$AZ_APP" -o none 2>/dev/null; then
-            az containerapp update -g "$AZ_RG" -n "$AZ_APP" --yaml "$RUNNER_TEMP/app.yaml" --only-show-errors -o none
-          else
-            az containerapp create -g "$AZ_RG" -n "$AZ_APP" --yaml "$RUNNER_TEMP/app.yaml" --only-show-errors -o none
-          fi
-          fqdn=$(az containerapp show -g "$AZ_RG" -n "$AZ_APP" --query properties.configuration.ingress.fqdn -o tsv)
-          echo "FQDN=$fqdn" >> "$GITHUB_ENV"
-          echo "### Deployed to https://$fqdn" >> "$GITHUB_STEP_SUMMARY"
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Verify public HTTPS
         run: |
-          # App có thể đang ngủ (scale về 0) nên lần đầu chậm ~10–20s.
-          curl --fail --silent --show-error --retry 10 --retry-all-errors \
-            --retry-delay 6 --connect-timeout 15 --max-time 60 \
-            "https://$FQDN/" --output /dev/null
-          curl --fail --silent --show-error --retry 3 --retry-all-errors \
-            --connect-timeout 15 --max-time 60 "https://$FQDN/api/report" --output /dev/null
+          curl --fail --silent --show-error --retry 5 --retry-all-errors \
+            --retry-delay 3 --connect-timeout 15 --max-time 30 \
+            "$CF_URL/" --output /dev/null
+          curl --fail --silent --show-error --retry 5 --retry-all-errors \
+            --retry-delay 3 --connect-timeout 15 --max-time 30 \
+            "$CF_URL/api/health" --output /dev/null
+          curl --fail --silent --show-error --retry 5 --retry-all-errors \
+            --retry-delay 3 --connect-timeout 15 --max-time 30 \
+            "$CF_URL/api/report" --output /dev/null
+          echo "### Deployed to $CF_URL" >> "$GITHUB_STEP_SUMMARY"
