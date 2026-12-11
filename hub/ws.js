@@ -2,6 +2,7 @@
 // Hỗ trợ: text/binary frame, phân mảnh (continuation), ping/pong, close. Không hỗ trợ nén (permessage-deflate).
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { logError } from './guard.js';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD = 256 * 1024;
@@ -67,8 +68,14 @@ export class WebSocketConn extends EventEmitter {
     const buf = Buffer.concat(this.frags);
     this.frags = []; this.fragLen = 0;
     this.alive = true;
-    if (this.fragOp === 0x2) this.emit('binary', buf);
-    else this.emit('message', buf.toString('utf8'));
+    // Listener ném lỗi (lỗi lập trình) thì chỉ đóng kết nối này — không để lỗi lan lên sự kiện 'data' của socket làm sập tiến trình.
+    try {
+      if (this.fragOp === 0x2) this.emit('binary', buf);
+      else this.emit('message', buf.toString('utf8'));
+    } catch (e) {
+      logError('[ws] xử lý tin', e);
+      this.close(1011);
+    }
   }
 
   // Một frame = một buffer: đầu frame + dữ liệu ghi thẳng vào cùng vùng nhớ (chuỗi thì mã hoá UTF-8 ngay tại chỗ, khỏi copy lần hai).
@@ -105,7 +112,7 @@ export class WebSocketConn extends EventEmitter {
     this._done = true;
     this.open = false;
     live.delete(this);
-    this.emit('close');
+    try { this.emit('close'); } catch (e) { logError('[ws] đóng kết nối', e); }
   }
 }
 

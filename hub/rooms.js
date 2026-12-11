@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { catalogEntry, defaultOpts } from './registry.js';
 import { ranksOf } from './stats.js';
 import { split, diff, full } from '../public/delta.js';
+import { logError, isBug, BUG_MSG } from './guard.js';
 
 const BOT_NAMES = ['Tí', 'Sửu', 'Dần', 'Mão', 'Thìn', 'Tỵ', 'Ngọ', 'Mùi', 'Thân', 'Dậu', 'Tuất', 'Hợi'];
 export const EMOTES = ['😂', '😎', '😡', '😭', '🔥', '👏', '🐴', '💀', '🙏', '🤡'];
@@ -18,6 +19,8 @@ const RTC_MAX = 16000;            // tin bắt tay WebRTC (SDP/ICE) tối đa ~1
 const RELAY_MAX = 2048;           // một gói tiếng chuyển qua server (μ-law 16kHz, 40ms = 640 byte)
 const RELAY_BACKLOG = 64 * 1024;  // người nhận mạng chậm, đang ứ quá nhiều thì bỏ gói tiếng
 const KICK_BAN_MS = 2 * 60 * 1000; // bị chủ phòng mời ra thì 2 phút sau mới vào lại được phòng đó
+const MAX_FAULTS = 3;             // logic game lỗi liên tiếp chừng này lần trong một ván → dừng ván đó (các phòng khác không ảnh hưởng)
+const RETRY_MS = 1000;            // lỗi lần đầu: thử lại bước đó sau 1s (bot chọn ngẫu nhiên nên lần sau thường qua được)
 const SEND_BACKLOG = 2 * 1024 * 1024; // kết nối ứ quá chừng này byte chưa gửi được (mạng quá chậm/treo) → ngắt, client tự vào lại nhận state mới
 
 const AFTER = Symbol('after');
@@ -224,22 +227,27 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     const players = room.seats.map((s, i) => (info[i] ? { seat: i, acct: s.kind === 'human' ? (room.members.get(s.pid) || {}).acct || null : null,
       name: info[i].name, ...(s.kind === 'bot' ? { bot: true } : {}) } : null)).filter(Boolean);
     const tr = achievements ? achievements.tracker(room.gameKey) : null;
-    const ach = tr ? tr.init() : null;
-    if (ach && events && events.length) tr.onEvents(ach, events);
+    let ach = tr ? tr.init() : null;
+    if (ach && events && events.length) {
+      try { tr.onEvents(ach, events); } catch (e) { logError(`[${room.code}] thành tựu ${room.gameKey}`, e); ach = null; }
+    }
     room.match = { id: ++room.matchSeq, logic: g.logic, turnMs: M.turnMs || DEFAULT_TURN_MS, state, timer: null, tick: null, busyUntil: now, deadline: 0, home,
       game: room.gameKey, opts: { ...optsOf(room) }, players, startedAt: now, recorded: false, ach,
       vc: new Map() };   // vc: ghế → bản đã phát lần trước (split) để tính delta
+    const mt = room.match;
     broadcastRoom(room);
-    afterAction(room, events || []);
+    try { afterAction(room, events || []); } catch (e) { matchFault(room, mt, 'bắt đầu ván', e); }
     if (g.logic.tickRate) {
-      const mt = room.match;
       mt.tick = setInterval(() => {
         if (room.match !== mt) return clearInterval(mt.tick);
-        const r = mt.logic.tick(mt.state, Date.now());
-        if (r && r.events && r.events.length && mt.ach) { const t = achievements.tracker(mt.game); if (t) t.onEvents(mt.ach, r.events); }
-        if (r && ((r.events && r.events.length) || r.changed)) broadcastGame(room, r.events || []);
-        if (r && r.say) gameSay(room, r.say);
-        if (mt.logic.isOver(mt.state)) { clearInterval(mt.tick); record(room); }
+        try {
+          const r = mt.logic.tick(mt.state, Date.now());
+          if (r && r.events) track(mt, r.events);
+          if (r && ((r.events && r.events.length) || r.changed)) broadcastGame(room, r.events || []);
+          if (r && r.say) gameSay(room, r.say);
+          mt.faults = 0;
+          if (mt.logic.isOver(mt.state)) { clearInterval(mt.tick); record(room); }
+        } catch (e) { matchFault(room, mt, 'tick', e); }
       }, 1000 / g.logic.tickRate);
     }
   }
@@ -250,9 +258,46 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     if (!mt) return;
     clearTimeout(mt.timer);
     clearInterval(mt.tick);
-    if (!mt.logic.isOver(mt.state)) record(room, { aborted: true, by });
+    let over = false;
+    try { over = mt.logic.isOver(mt.state); } catch (e) { logError(`[${room.code}] isOver`, e); }
+    if (!over) record(room, { aborted: true, by });
     unshuffle(room, mt.home);
     room.match = null;
+  }
+
+  // ---------- lỗi trong ván ----------
+  // Logic game ném lỗi (bot, tự đi khi hết giờ, tick, view...) hoặc nước tự đi bị chính game từ chối: ghi log (hub/guard.js →
+  // <data>/crash.log), thử lại sau RETRY_MS. Lỗi liên tiếp MAX_FAULTS lần (bước nào thành công thì đếm lại) → dừng ván, ghi là
+  // bỏ dở (không ảnh hưởng xếp hạng/credit), cả phòng về phòng chờ kèm thông báo. Trước đây một lỗi như vậy làm sập cả server,
+  // còn nước tự đi bị từ chối thì ván kẹt vĩnh viễn.
+  function matchFault(room, mt, where, e) {
+    logError(`[${room.code}] ${mt.game} ván ${mt.id} — ${where}`, e);
+    if (room.match !== mt || mt.broken) return;
+    mt.faults = (mt.faults || 0) + 1;
+    if (mt.faults >= MAX_FAULTS) return abortBroken(room, mt);
+    if (!mt.logic.tickRate) {
+      clearTimeout(mt.timer);
+      mt.timer = setTimeout(() => { if (room.match === mt) schedule(room); }, RETRY_MS);
+    }
+  }
+  function abortBroken(room, mt) {
+    mt.broken = true;
+    logError(`[${room.code}] ${mt.game} ván ${mt.id}`, `lỗi ${mt.faults} lần liên tiếp — dừng ván, về phòng chờ`);
+    try { stopMatch(room); }
+    catch (e) {
+      logError(`[${room.code}] dừng ván lỗi`, e);
+      clearTimeout(mt.timer); clearInterval(mt.tick);
+      if (room.match === mt) { try { unshuffle(room, mt.home); } catch {} room.match = null; }
+    }
+    try { broadcastRoom(room); } catch (e) { logError(`[${room.code}] phát phòng`, e); }
+    const data = JSON.stringify({ t: 'notice', text: '⚠️ Ván vừa gặp lỗi máy chủ nên đã dừng (không tính kết quả). Chủ phòng bấm bắt đầu để chơi lại nhé!' });
+    eachConn(room, ws => { try { send(ws, data); } catch {} });
+  }
+  // Theo dõi sự kiện cho thành tựu — lỗi ở đây chỉ tắt thành tựu của ván này, ván vẫn chơi tiếp.
+  function track(mt, events) {
+    if (!mt.ach || !events || !events.length) return;
+    try { const tr = achievements.tracker(mt.game); if (tr) tr.onEvents(mt.ach, events); }
+    catch (e) { logError(`thành tựu ${mt.game} ván ${mt.id}`, e); mt.ach = null; }
   }
 
   // Ghi ván vào lịch sử (một lần mỗi ván). Chỉ ghi khi có ≥2 người đã đăng nhập — ván toàn khách/bot không ảnh hưởng bảng xếp hạng.
@@ -261,6 +306,9 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     const mt = room.match;
     if (mt.recorded) return;
     mt.recorded = true;
+    try { recordMatch(room, mt, aborted, by); } catch (e) { logError(`[${room.code}] ghi kết quả ván`, e); }
+  }
+  function recordMatch(room, mt, aborted, by) {
     const now = Date.now();
     const ranks = aborted ? [] : ranksOf(mt.logic, mt.state, mt.players.map(x => x.seat));
     const delay = Math.max(0, mt.busyUntil - now) + 500;   // chờ animation cuối ván diễn xong
@@ -279,7 +327,7 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
             for (const m of room.members.values()) if (m.acct === a) for (const ws of m.conns) send(ws, data);
           }
         }
-      } catch (e) { console.error(`[${room.code}] không ghi được lịch sử ván:`, e.message); }
+      } catch (e) { logError(`[${room.code}] không ghi được lịch sử ván`, e); }
     }
     if (!aborted && achievements && accts.length) {
       try {
@@ -289,7 +337,7 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
           const data = JSON.stringify({ t: 'ach', unlocked: r.unlocked, ach: r.ach, wallet: r.wallet, delay: achDelay });
           for (const m of room.members.values()) if (m.acct === r.acct) for (const ws of m.conns) send(ws, data);
         }
-      } catch (e) { console.error(`[${room.code}] không ghi được thành tựu:`, e.message); }
+      } catch (e) { logError(`[${room.code}] không ghi được thành tựu`, e); }
     }
   }
   // Hiệu ứng thắng của người hạng 1 (đồ đã mua) — phát cho cả phòng, kể cả ván không được ghi.
@@ -307,10 +355,7 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
 
   function afterAction(room, events, meta) {
     const mt = room.match;
-    if (mt.ach && events && events.length) {
-      const tr = achievements.tracker(mt.game);
-      if (tr) tr.onEvents(mt.ach, events);
-    }
+    track(mt, events);
     const dur = mt.logic.animDuration ? mt.logic.animDuration(events) : 0;
     mt.busyUntil = Math.max(Date.now(), mt.busyUntil) + dur;
     schedule(room);
@@ -325,6 +370,9 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     clearTimeout(mt.timer);
     mt.timer = null;
     mt.deadline = 0;
+    try { planTurn(room, mt); } catch (e) { matchFault(room, mt, 'turn()', e); }
+  }
+  function planTurn(room, mt) {
     const L = mt.logic;
     if (L.isOver(mt.state) || !L.turn) return;
     const t = L.turn(mt.state);
@@ -343,13 +391,18 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
       mt.deadline = Date.now() + delay;
     }
     mt.timer = setTimeout(() => {
-      if (room.match !== mt || L.isOver(mt.state)) return;
-      const cur = L.turn(mt.state);
-      if (!cur || cur.seat !== t.seat) return;
-      const action = mode === 'auto' ? t.auto : L.bot(mt.state, t.seat, { timeout: mode === 'timeout' });
-      const r = L.act(mt.state, t.seat, action, Date.now());
-      if (!r.ok) { console.error(`[${room.code}] tự đi lỗi:`, r.err, action); return; }
-      afterAction(room, r.events || [], mode === 'timeout' ? { auto: t.seat } : null);
+      if (room.match !== mt) return;
+      let action;
+      try {
+        if (L.isOver(mt.state)) return;
+        const cur = L.turn(mt.state);
+        if (!cur || cur.seat !== t.seat) return;
+        action = mode === 'auto' ? t.auto : L.bot(mt.state, t.seat, { timeout: mode === 'timeout' });
+        const r = L.act(mt.state, t.seat, action, Date.now());
+        if (!r || !r.ok) return matchFault(room, mt, `${mode} ghế ${t.seat} bị từ chối: ${r && r.err} ${JSON.stringify(action)}`, null);
+        afterAction(room, r.events || [], mode === 'timeout' ? { auto: t.seat } : null);
+        mt.faults = 0;
+      } catch (e) { matchFault(room, mt, `${mode} ghế ${t.seat} ${JSON.stringify(action ?? null)}`, e); }
     }, delay);
   }
 
@@ -374,20 +427,30 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     });
     const first = Math.min(...due.map(d => d[1]));
     mt.timer = setTimeout(() => {
-      if (room.match !== mt || L.isOver(mt.state)) return;
+      if (room.match !== mt) return;
       const tnow = Date.now(), events = [], autos = [];
-      for (const [s, at] of due) {
-        if (at > tnow + 30) continue;
-        const cur = L.turn(mt.state);
-        if (!cur || !cur.seats || cur.key !== t.key || !cur.seats.includes(s)) continue;
-        const human = room.seats[s].kind !== 'bot';
-        const action = L.bot(mt.state, s, { timeout: human });
-        const r = L.act(mt.state, s, action, tnow);
-        if (!r.ok) { console.error(`[${room.code}] tự chọn lỗi:`, r.err, action); continue; }
-        events.push(...(r.events || []));
-        if (human) autos.push(s);
-      }
-      if (events.length || autos.length) afterAction(room, events, autos.length ? { auto: autos } : null);
+      let bad = null;
+      try {
+        if (L.isOver(mt.state)) return;
+        for (const [s, at] of due) {
+          if (at > tnow + 30) continue;
+          const cur = L.turn(mt.state);
+          if (!cur || !cur.seats || cur.key !== t.key || !cur.seats.includes(s)) continue;
+          const human = room.seats[s].kind !== 'bot';
+          let action, r;
+          try {
+            action = L.bot(mt.state, s, { timeout: human });
+            r = L.act(mt.state, s, action, tnow);
+          } catch (e) { bad ??= [`tự chọn ghế ${s} ${JSON.stringify(action ?? null)}`, e]; continue; }
+          if (!r || !r.ok) { bad ??= [`tự chọn ghế ${s} bị từ chối: ${r && r.err} ${JSON.stringify(action)}`, null]; continue; }
+          events.push(...(r.events || []));
+          if (human) autos.push(s);
+        }
+        if (events.length || autos.length) afterAction(room, events, autos.length ? { auto: autos } : null);
+      } catch (e) { return matchFault(room, mt, 'chọn cùng lúc', e); }
+      // Ghế lỗi không tự chọn được: không có gì đổi thì trước đây ván kẹt luôn — giờ thử lại / dừng ván qua matchFault.
+      if (bad) matchFault(room, mt, bad[0], bad[1]);
+      else mt.faults = 0;
     }, Math.max(0, first - now));
   }
 
@@ -414,7 +477,7 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
       if (r.host === m.uid) setTimeout(() => {
         if (m.conns.size || r.host !== m.uid) return;
         const next = [...r.members.values()].find(x => x.conns.size);
-        if (next) { r.host = next.uid; broadcastRoom(r); }
+        if (next) { r.host = next.uid; try { broadcastRoom(r); } catch (e) { logError(`[${r.code}] chuyển chủ phòng`, e); } }
       }, HOST_HANDOVER_MS).unref();
     }
     // Trả lời trước (để client biết uid của mình), rồi mới gửi trạng thái phòng/ván.
@@ -610,11 +673,18 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
         if (!mt) throw new Error('Chưa bắt đầu ván');
         const seat = seatOf(r, m.pid);
         if (seat < 0) throw new Error('Bạn đang ở chế độ xem');
-        const res = mt.logic.act(mt.state, seat, msg.action || {}, Date.now());
-        if (!res.ok) throw new Error(res.err || 'Không hợp lệ');
+        let res;
+        // Nước đi làm logic game ném lỗi: chỉ ghi log + báo người đi (không tính vào số lỗi của ván — người chơi gửi dữ liệu lạ
+        // không được phép làm dừng ván của cả bàn). Nếu state đã hỏng thì bước tự đi kế tiếp sẽ lỗi và matchFault lo phần đó.
+        try { res = mt.logic.act(mt.state, seat, msg.action || {}, Date.now()); }
+        catch (e) { logError(`[${r.code}] ${mt.game} ván ${mt.id} — act ghế ${seat} ${String(JSON.stringify(msg.action ?? null)).slice(0, 300)}`, e); throw new Error(BUG_MSG); }
+        if (!res || !res.ok) throw new Error((res && res.err) || 'Không hợp lệ');
         // quiet: hành động liên tục (vd di chuyển trong game real-time) — không phát ngay, tick() sau sẽ gửi gộp.
-        if (!res.quiet) afterAction(r, res.events || []);
-        if (res.say) gameSay(r, res.say);
+        try {
+          if (!res.quiet) afterAction(r, res.events || []);
+          if (res.say) gameSay(r, res.say);
+          mt.faults = 0;
+        } catch (e) { matchFault(r, mt, `sau nước đi của ghế ${seat}`, e); }
         return 'nobroadcast';
       },
       emote(msg, r, m) {
@@ -679,30 +749,40 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     // Gói tiếng đi vòng qua server: [μ-law...] → người nhận được [độ dài uid][uid người nói][μ-law...].
     ws.on('binary', buf => {
       const v = member && member.voice;
-      if (!v || v.ws !== ws || v.muted || !v.relay.size || buf.length > RELAY_MAX) return;
-      const tag = Buffer.from(member.uid, 'latin1'), out = Buffer.concat([Buffer.from([tag.length]), tag, buf]);
-      for (const x of room.members.values()) {
-        if (x.voice && v.relay.has(x.uid) && x.voice.ws.buffered < RELAY_BACKLOG) x.voice.ws.sendBinary(out);
-      }
+      if (!v || v.ws !== ws || v.muted || !v.relay.size || buf.length > RELAY_MAX || !room) return;
+      try {
+        const tag = Buffer.from(member.uid, 'latin1'), out = Buffer.concat([Buffer.from([tag.length]), tag, buf]);
+        for (const x of room.members.values()) {
+          if (x.voice && v.relay.has(x.uid) && x.voice.ws.buffered < RELAY_BACKLOG) x.voice.ws.sendBinary(out);
+        }
+      } catch (e) { logError(`[${room.code}] chuyển tiếng`, e); }
     });
 
-    const fail = e => ({ ok: false, err: e.message || String(e), ...(e.moved ? { moved: true } : {}) });
+    const where = msg => `[${room ? room.code : '-'}] lệnh ${String(msg.t).slice(0, 20)}`;
+    // Lỗi chủ ý (câu tiếng Việt) → gửi nguyên cho người chơi. Lỗi lập trình → ghi log đầy đủ, người chơi thấy câu chung chung.
+    const fail = (e, msg) => {
+      if (isBug(e)) { logError(where(msg), e); return { ok: false, err: BUG_MSG }; }
+      return { ok: false, err: e.message || String(e), ...(e.moved ? { moved: true } : {}) };
+    };
     function reply(msg, res) {
-      const after = res[AFTER];
-      if (msg.id != null) send(ws, { t: 'res', id: msg.id, ...res });
-      if (after) after();
+      try {
+        const after = res[AFTER];
+        if (msg.id != null) send(ws, { t: 'res', id: msg.id, ...res });
+        if (after) after();
+      } catch (e) { logError(where(msg) + ' (trả lời)', e); }
     }
     // Xử lý một tin. Trả Promise nếu handler bất đồng bộ (đăng nhập/đăng ký), không thì undefined.
     function onMessage(raw) {
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;   // "null", số, mảng... — không phải lệnh
       let res;
       try {
-        if (handlers[msg.t]) {
+        if (Object.hasOwn(handlers, msg.t)) {
           const out = handlers[msg.t](msg);
-          if (out && typeof out.then === 'function') return out.then(r => reply(msg, { ok: true, ...r }), e => reply(msg, fail(e)));
+          if (out && typeof out.then === 'function') return out.then(r => reply(msg, { ok: true, ...r }), e => reply(msg, fail(e, msg)));
           res = { ok: true, ...out };
-        } else if (roomHandlers[msg.t]) {
+        } else if (Object.hasOwn(roomHandlers, msg.t)) {
           if (!room) throw new Error('Bạn chưa vào phòng');
           room.touched = Date.now();
           const out = roomHandlers[msg.t](msg, room, member);
@@ -710,24 +790,26 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
           res = { ok: true, ...(out && typeof out === 'object' ? out : {}) };
         } else throw new Error('Lệnh không hợp lệ: ' + msg.t);
       } catch (e) {
-        res = fail(e);
+        res = fail(e, msg);
       }
       reply(msg, res);
     }
     // Giữ đúng thứ tự tin của một kết nối: đang chờ handler bất đồng bộ thì các tin sau xếp hàng chờ.
     let waiting = 0, chain = null;
     ws.on('message', raw => {
+      // .catch: một tin lỗi không được làm hỏng cả chuỗi (các tin sau bị bỏ) hay thành unhandledRejection.
+      const caught = e => logError(`[${room ? room.code : '-'}] tin nhắn`, e);
       if (!waiting) {
         const p = onMessage(raw);
         if (!p) return;
         waiting++;
-        chain = p.finally(() => waiting--);
+        chain = p.catch(caught).finally(() => waiting--);
         return;
       }
       waiting++;
-      chain = chain.then(() => onMessage(raw)).finally(() => waiting--);
+      chain = chain.then(() => onMessage(raw)).catch(caught).finally(() => waiting--);
     });
-    ws.on('close', detach);
+    ws.on('close', () => { try { detach(); } catch (e) { logError(`[${room ? room.code : '-'}] rời kết nối`, e); } });
   }
 
   // Dọn phòng bỏ hoang.
@@ -735,7 +817,10 @@ export function createHub({ games, lanUrls = () => [], publicUrl = () => null, a
     const now = Date.now();
     for (const [code, r] of rooms) {
       const conns = [...r.members.values()].reduce((n, m) => n + m.conns.size, 0);
-      if (!conns && now - r.touched > ROOM_IDLE_MS) { stopMatch(r); rooms.delete(code); }
+      if (!conns && now - r.touched > ROOM_IDLE_MS) {
+        try { stopMatch(r); } catch (e) { logError(`[${code}] dọn phòng`, e); }
+        rooms.delete(code);
+      }
     }
   }, 60000).unref();
 

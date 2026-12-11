@@ -30,6 +30,7 @@ import { createWallet } from './hub/wallet.js';
 import { createAvatars } from './hub/avatars.js';
 import { createReporter } from './hub/report.js';
 import { createAchievements } from './hub/achievements.js';
+import { logError, setLogFile, installProcessGuards } from './hub/guard.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -102,6 +103,7 @@ function primary() {
     queued[i] ||= [];
     const w = cluster.fork({ HUB_SHARD: String(i) });
     workers[i] = w;
+    w.on('error', e => logError(`tiến trình phòng ${i}`, e));   // gửi IPC lúc tiến trình đang tắt
     w.on('message', (m, sock) => {
       if (m.t === 'ready') {
         ready[i] = true;
@@ -114,12 +116,14 @@ function primary() {
     });
     w.on('exit', (code, sig) => {
       if (stopping) return;
-      console.error(`[hub] tiến trình phòng ${i} dừng (${sig || code}) — khởi động lại (mất các phòng của nó)`);
+      logError('[hub]', `tiến trình phòng ${i} dừng (${sig || code}) — khởi động lại (mất các phòng của nó)`);
       loads[i] = null;
       setTimeout(() => fork(i), 1000);
     });
   }
   for (let i = 0; i < WORKERS; i++) fork(i);
+  setLogFile(DATA, 'primary');
+  installProcessGuards();
   // Bảng tải chung gửi cho mọi tiến trình (ai nhận GET /api/health cũng trả lời được).
   setInterval(() => all({ t: 'loads', loads }), LOAD_MS).unref();
 
@@ -197,7 +201,7 @@ async function worker(shard) {
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
       res.end(body);
     }, e => {
-      console.error('[report]', e);
+      logError('[report]', e);
       res.writeHead(500); res.end('Lỗi tạo báo cáo');
     });
   }
@@ -263,8 +267,17 @@ async function worker(shard) {
   }
 
   const server = http.createServer((req, res) => {
+    try { handleHttp(req, res); }
+    catch (e) {
+      logError(`[http] ${req.method} ${String(req.url).slice(0, 200)}`, e);
+      if (!res.headersSent) { res.writeHead(500); res.end(); } else res.destroy();
+    }
+  });
+  function handleHttp(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
-    const url = new URL(req.url, 'http://localhost');
+    // URL dị dạng (vd "GET //a:b" của bot dò lỗi) làm new URL() ném lỗi — trước đây lỗi này làm sập cả server.
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); res.end('Bad request'); return; }
     if (url.pathname === '/api/report') return report(url, res);
     if (url.pathname === '/api/health') {
       const list = MULTI ? loads.filter(Boolean) : [myLoad()];
@@ -277,11 +290,16 @@ async function worker(shard) {
     if (av) return avatar(av[1], req, res);
     const file = resolveStatic(url.pathname === '/report' ? '/report.html' : url.pathname);
     if (!file) { res.writeHead(404); res.end('Not found'); return; }
-    serveStatic(file, req, res).catch(e => { console.error('[static]', e); if (!res.headersSent) { res.writeHead(500); res.end(); } });
-  });
+    serveStatic(file, req, res).catch(e => { logError('[static]', e); if (!res.headersSent) { res.writeHead(500); res.end(); } });
+  }
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://localhost');
+    try { handleUpgrade(req, socket, head); }
+    catch (e) { logError(`[upgrade] ${String(req.url).slice(0, 200)}`, e); socket.destroy(); }
+  });
+  function handleUpgrade(req, socket, head) {
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); } catch { socket.destroy(); return; }
     if (url.pathname !== '/ws') { socket.destroy(); return; }
     const code = url.searchParams.get('room');
     if (MULTI && code && shardOf(code, WORKERS) !== shard) {
@@ -294,22 +312,27 @@ async function worker(shard) {
     }
     const ws = acceptUpgrade(req, socket, head);
     if (ws) hub.handleConnection(ws);
-  });
+  }
 
   const gameList = hub.catalog.map(g => `${g.icon} ${g.name}`).join(' · ');
+  // Khởi động xong mới bật lưới bắt lỗi toàn tiến trình: lỗi lúc khởi động (DB hỏng, cổng bận...) vẫn phải làm thoát hẳn.
+  setLogFile(DATA, MULTI ? `shard ${shard}` : '');
   if (!MULTI) {
-    server.listen(PORT, () => { banner(gameList); tunnel(url => { publicUrl = url; }); });
+    server.listen(PORT, () => { installProcessGuards(); banner(gameList); tunnel(url => { publicUrl = url; }); });
     return;
   }
+  installProcessGuards();
   // Tiến trình chính chuyển socket sang: nạp vào máy chủ HTTP như kết nối mới, "phát lại" phần đầu đã đọc.
   process.on('message', (m, sock) => {
-    if (m.t === 'sock' && sock) {
-      server.emit('connection', sock);
-      sock.emit('data', Buffer.from(m.head, 'base64'));
-      sock.resume();
-    } else if (m.t === 'pub') publicUrl = m.url;
-    else if (m.t === 'acct') hub.acctChanged(m.id);
-    else if (m.t === 'loads') loads = m.loads;
+    try {
+      if (m.t === 'sock' && sock) {
+        server.emit('connection', sock);
+        sock.emit('data', Buffer.from(m.head, 'base64'));
+        sock.resume();
+      } else if (m.t === 'pub') publicUrl = m.url;
+      else if (m.t === 'acct') hub.acctChanged(m.id);
+      else if (m.t === 'loads') loads = m.loads;
+    } catch (e) { logError(`[ipc] ${m && m.t}`, e); if (sock) sock.destroy(); }
   });
   process.on('disconnect', () => process.exit(0));   // tiến trình chính đã thoát
   process.send({ t: 'ready', games: gameList });

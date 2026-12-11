@@ -147,6 +147,7 @@ function onMessage(m) {
   else if (m.t === 'chat') chatMsg(m.msg);
   else if (m.t === 'rtc') voiceSignal(m);
   else if (m.t === 'kicked' && m.code === ME.code) resetToHome('🚪 Chủ phòng đã mời bạn ra khỏi phòng');
+  else if (m.t === 'notice') { toast(esc(m.text)); sfx.error(); }   // thông báo của server cho cả phòng (vd ván dừng vì lỗi)
   else if (m.t === 'credit') creditNotice(m);
   else if (m.t === 'ach') achNotice(m);
   else if (m.t === 'fx') setTimeout(() => playFx(m.fx, fxAnchor(m.seat), m.why !== 'win'), m.delay || 0);
